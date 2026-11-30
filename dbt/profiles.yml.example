@@ -1,0 +1,15 @@
+cityflow:
+  target: dev
+  outputs:
+    dev: &connection
+      type: postgres
+      host: "{{ env_var('PGHOST', 'localhost') }}"
+      port: "{{ env_var('PGPORT', '5432') | int }}"
+      user: "{{ env_var('PGUSER') }}"
+      password: "{{ env_var('PGPASSWORD') }}"
+      dbname: "{{ env_var('PGDATABASE') }}"
+      schema: analytics
+      threads: 1
+    check:
+      <<: *connection
+      schema: lab07_check_result

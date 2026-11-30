@@ -1,0 +1,18 @@
+version: 2
+sources:
+  - name: order_source
+    schema: "{{ 'lab07_check' if target.name == 'check' else 'dwh' }}"
+    tables:
+      - name: fact_orders
+  - name: warehouse
+    schema: dwh
+    tables:
+      - name: fact_order_items
+      - name: dim_customer
+      - name: dim_merchant
+      - name: dim_product
+      - name: dim_date
+  - name: accepted
+    schema: validated
+    tables:
+      - name: delivery_events

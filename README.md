@@ -1,7 +1,7 @@
 # CityFlow Data Engineering Project
 
 ## Предметна область
-CityFlow — це сервіс міських замовлень і доставки. Цей проєкт реалізує побудову наскрізного конвеєра даних: первинне профілювання, валідацію та транзакційне завантаження сирих даних у реляційну базу PostgreSQL (`stg` → `core` з аудитом у `audit`), аналітичну звітність і оптимізацію продуктивності SQL-запитів, надійне ідемпотентне отримання даних (Data Ingestion) із файлових пакетів та REST API, автоматизований контроль якості даних за контрактом (`quality`, `quarantine`, `validated`), а також багатовимірне аналітичне сховище даних (`dwh.*`) із підтримкою SCD Type 1 та SCD Type 2.
+CityFlow — це сервіс міських замовлень і доставки. Цей проєкт реалізує побудову наскрізного конвеєра даних: первинне профілювання, валідацію та транзакційне завантаження сирих даних у реляційну базу PostgreSQL (`stg` → `core` з аудитом у `audit`), аналітичну звітність і оптимізацію продуктивності SQL-запитів, надійне ідемпотентне отримання даних (Data Ingestion) із файлових пакетів та REST API, автоматизований контроль якості даних за контрактом (`quality`, `quarantine`, `validated`), а також багатовимірне аналітичне сховище даних (`dwh.*`) із підтримкою SCD Type 1 та SCD Type 2 та SQL-перетворення й аналітичні вітрини в **dbt** (`analytics.mart_orders_daily`, `analytics.mart_delivery_daily`).
 
 ## Структура проєкту
 - `contracts/cityflow_v1.json` — формалізований контракт правил якості даних (`Q01`–`Q10`).
@@ -82,6 +82,34 @@ python tools/quality/run_sql.py sql/quality/01_verify.sql
    python tools/warehouse/run_sql.py sql/warehouse/01_check_scd.sql
    python tools/warehouse/run_sql.py sql/warehouse/02_verify_dwh.sql
    ```
+
+### SQL-перетворення та аналітичні вітрини в dbt (`dbt/`, `sql/analytics/`)
+Версії: Python 3.11, PostgreSQL 16+, `dbt-core==1.10.13`, `dbt-postgres==1.10.0`.
+
+1. Створіть окреме середовище dbt та встановіть залежності:
+   ```bash
+   python3.11 -m venv .venv-dbt && source .venv-dbt/bin/activate
+   python -m pip install -r requirements-dbt.txt
+   cp dbt/profiles.yml.example dbt/profiles.yml
+   ```
+2. Задайте змінні підключення (`PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`), перевірте з'єднання та зберіть вітрини й документацію:
+   ```bash
+   dbt debug --project-dir dbt --profiles-dir dbt
+   dbt build --project-dir dbt --profiles-dir dbt
+   dbt docs generate --project-dir dbt --profiles-dir dbt
+   psql -X -v ON_ERROR_STOP=1 -f sql/analytics/03_verify_marts.sql
+   ```
+3. Проведіть ізольований експеримент інкрементального оновлення (`3 → 5 → 5`, без зміни `dwh.*`):
+   ```bash
+   psql -X -v ON_ERROR_STOP=1 -f sql/analytics/00_sandbox_setup.sql
+   dbt run --project-dir dbt --profiles-dir dbt --target check --select +int_orders --full-refresh
+   psql -X -v ON_ERROR_STOP=1 -f sql/analytics/02_check_increment.sql
+
+   psql -X -v ON_ERROR_STOP=1 -f sql/analytics/01_apply_increment.sql
+   dbt run --project-dir dbt --profiles-dir dbt --target check --select +int_orders
+   psql -X -v ON_ERROR_STOP=1 -f sql/analytics/02_check_increment.sql
+   ```
+
 
 ## Ключові висновки по проєкту
 
