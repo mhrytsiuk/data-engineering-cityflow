@@ -1,6 +1,6 @@
 # Модуль автоматизованого контролю якості даних (Data Quality) — результати
 
-student_id: `S03`  
+- `STUDENT_ID`: `S03`
 Посилання на PR: `https://github.com/unknownpanic/data-engineering-cityflow-S03/pull/5`  
 Версії Python / PostgreSQL / залежностей: Python 3.12+ / PostgreSQL 16+ / `psycopg[binary]==3.2.10`, `pytest>=8,<10`  
 Каталог робочого експорту / contract_version / reference_time: `runtime/source_01` / `cityflow_v1` (`contracts/cityflow_v1.json`) / `2026-09-08T08:00:00Z` (та `2026-10-15T08:00:00Z` для перевірки свіжості `Q10`)  
