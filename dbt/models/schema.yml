@@ -1,0 +1,241 @@
+version: 2
+
+models:
+  - name: stg_orders
+    description: >
+      Staging-представлення замовлень із джерела order_source.fact_orders (у dev — dwh.fact_orders,
+      у check — ізольована копія lab07_check.fact_orders). Зерно: 1 рядок = 1 прийняте замовлення (order_id).
+    columns:
+      - name: order_id
+        description: Унікальний бізнес-ідентифікатор замовлення.
+        data_tests:
+          - not_null
+          - unique
+      - name: created_at
+        description: Час створення замовлення (timestamptz).
+      - name: warehouse_modified_at
+        description: Технічний час останньої зміни факту у сховищі (watermark для інкрементального оновлення).
+
+  - name: stg_items
+    description: >
+      Staging-представлення позицій замовлень із dwh.fact_order_items.
+      Зерно: 1 рядок = 1 прийнята товарна позиція (order_item_id).
+    columns:
+      - name: order_item_id
+        description: Унікальний ідентифікатор позиції замовлення.
+        data_tests:
+          - not_null
+          - unique
+      - name: order_id
+        description: Ідентифікатор батьківського замовлення.
+        data_tests:
+          - not_null
+
+  - name: stg_events
+    description: >
+      Staging-представлення подій доставки з validated.delivery_events.
+      Зерно: 1 рядок = 1 валідована подія доставки (event_id).
+    columns:
+      - name: event_id
+        description: Унікальний ідентифікатор події доставки.
+        data_tests:
+          - not_null
+          - unique
+      - name: delivery_id
+        description: Ідентифікатор доставки.
+        data_tests:
+          - not_null
+      - name: order_id
+        description: Ідентифікатор замовлення, до якого належить доставка.
+        data_tests:
+          - not_null
+
+  - name: int_orders
+    description: >
+      Інкрементальна проміжна таблиця замовлень (strategy: delete+insert, unique_key: order_id).
+      Фільтр змін: warehouse_modified_at >= MAX(warehouse_modified_at) (включно з watermark).
+      Зерно: 1 рядок = 1 прийняте замовлення (order_id).
+    columns:
+      - name: order_id
+        description: Унікальний ключ замовлення.
+        data_tests:
+          - not_null
+          - unique
+      - name: currency
+        description: Валюта замовлення (дозволені UAH, EUR, USD).
+        data_tests:
+          - not_null
+          - accepted_values:
+              name: valid_int_orders_currency
+              arguments:
+                values: ['UAH', 'EUR', 'USD']
+      - name: customer_key
+        description: Сурогатний ключ версії клієнта у dwh.dim_customer.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: source('warehouse', 'dim_customer')
+                field: customer_key
+      - name: merchant_key
+        description: Сурогатний ключ закладу у dwh.dim_merchant.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: source('warehouse', 'dim_merchant')
+                field: merchant_key
+      - name: date_key
+        description: Календарний ключ дати замовлення (Europe/Kyiv) у dwh.dim_date.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: source('warehouse', 'dim_date')
+                field: date_key
+      - name: total_amount
+        description: Підсумкова сума замовлення у валюті currency.
+        data_tests:
+          - not_null
+      - name: warehouse_modified_at
+        description: Водяний знак (watermark) останньої зміни факту у сховищі.
+        data_tests:
+          - not_null
+
+  - name: int_items_by_order
+    description: >
+      Проміжна модель попередньої агрегації позицій замовлення перед приєднанням до замовлень.
+      Усуває розмноження сум заголовків (grain safety). Зерно: 1 рядок = 1 order_id, що має позиції.
+    columns:
+      - name: order_id
+        description: Ідентифікатор замовлення.
+        data_tests:
+          - not_null
+          - unique
+      - name: known_units
+        description: Сума одиниць товару SUM(quantity) для замовлення.
+        data_tests:
+          - not_null
+      - name: item_count
+        description: Кількість рядків позицій у замовленні.
+        data_tests:
+          - not_null
+
+  - name: int_delivery_times
+    description: >
+      Проміжна модель тривалості кожної доставки. picked_up_at = MIN(occurred_at) для courier_picked_up,
+      delivered_at = MAX(occurred_at) для delivered. Тривалість у хвилинах: EXTRACT(EPOCH FROM (delivered_at - picked_up_at)) / 60.0.
+      Якщо пара часу відсутня або delivered_at < picked_up_at — duration_minutes = NULL, has_valid_duration = false.
+      Зерно: 1 рядок = 1 delivery_id.
+    columns:
+      - name: delivery_id
+        description: Унікальний ідентифікатор доставки.
+        data_tests:
+          - not_null
+          - unique
+      - name: order_id
+        description: Ідентифікатор замовлення, пов'язаного з доставкою.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('int_orders')
+                field: order_id
+      - name: duration_minutes
+        description: Тривалість доставки в хвилинах (NULL, якщо неможливо коректно виміряти).
+      - name: has_valid_duration
+        description: Ознака наявності придатної пари (picked_up_at, delivered_at) із delivered_at >= picked_up_at.
+        data_tests:
+          - not_null
+
+  - name: mart_orders_daily
+    description: >
+      Денна вітрина доставлених замовлень (order_status = 'delivered').
+      Зерно: (report_date у часовій зоні Europe/Kyiv, merchant_key, currency). Валюти не змішуються.
+      Поточна назва merchant_name приєднується з dwh.dim_merchant після агрегації.
+    columns:
+      - name: report_date
+        description: Дата створення замовлення у часовій зоні Europe/Kyiv.
+        data_tests:
+          - not_null
+      - name: merchant_key
+        description: Сурогатний ключ закладу (dwh.dim_merchant).
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: source('warehouse', 'dim_merchant')
+                field: merchant_key
+      - name: merchant_name
+        description: Поточна назва закладу з dwh.dim_merchant.
+        data_tests:
+          - not_null
+      - name: currency
+        description: Валюта замовлень (UAH, EUR, USD).
+        data_tests:
+          - not_null
+      - name: order_count
+        description: Кількість доставлених замовлень (включно із замовленнями без позицій).
+        data_tests:
+          - not_null
+      - name: order_amount
+        description: Сума SUM(total_amount) у валюті currency (кожне замовлення враховано рівно один раз).
+        data_tests:
+          - not_null
+      - name: avg_order_amount
+        description: Середній чек ROUND(order_amount / order_count, 2) у валюті currency.
+        data_tests:
+          - not_null
+      - name: known_units
+        description: Сума відомих одиниць товару SUM(quantity) прийнятих позицій (0 для замовлень без позицій).
+        data_tests:
+          - not_null
+      - name: orders_without_items
+        description: Кількість доставлених замовлень без жодної прийнятої позиції.
+        data_tests:
+          - not_null
+
+  - name: mart_delivery_daily
+    description: >
+      Денна вітрина показників доставки (усі статуси замовлень).
+      Зерно: (report_date у часовій зоні Europe/Kyiv, merchant_key, currency).
+      Невідома тривалість не замінюється нулем; avg_duration_minutes = NULL, коли measured_count = 0.
+    columns:
+      - name: report_date
+        description: Дата створення замовлення у часовій зоні Europe/Kyiv.
+        data_tests:
+          - not_null
+      - name: merchant_key
+        description: Сурогатний ключ закладу (dwh.dim_merchant).
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: source('warehouse', 'dim_merchant')
+                field: merchant_key
+      - name: merchant_name
+        description: Поточна назва закладу з dwh.dim_merchant.
+        data_tests:
+          - not_null
+      - name: currency
+        description: Валюта замовлень (UAH, EUR, USD).
+        data_tests:
+          - not_null
+      - name: delivery_count
+        description: Кількість відомих доставок (унікальних delivery_id).
+        data_tests:
+          - not_null
+      - name: measured_count
+        description: Кількість доставок із придатною парою часу (picked_up_at <= delivered_at).
+        data_tests:
+          - not_null
+      - name: missing_duration_count
+        description: Кількість доставок без придатної пари часу.
+        data_tests:
+          - not_null
+      - name: total_duration_minutes
+        description: Сума придатних тривалостей доставки у хвилинах (0, якщо жодного виміру немає).
+        data_tests:
+          - not_null
+      - name: avg_duration_minutes
+        description: Середня тривалість доставки у хвилинах (total_duration_minutes / measured_count; NULL, якщо measured_count = 0).

@@ -1,5 +1,4 @@
 .venv/
-.env
 .ipynb_checkpoints/
 __pycache__/
 data/raw/*
@@ -8,11 +7,15 @@ data/raw/*
 .idea/
 runtime/
 
+.venv-dbt/
+dbt/profiles.yml
+dbt/target/
+dbt/logs/
+logs/
+
 .env
 .env.*
 !.env.example
-.venv/
-__pycache__/
 .pytest_cache/
 data/variant/
 data/lab04_variant/
